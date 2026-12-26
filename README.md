@@ -106,6 +106,10 @@ npm run build
 npm test
 ```
 
+### Releasing
+
+Raise `version` in `package.json` and `package-lock.json`, describe it in `CHANGELOG.md`, and push to `main`. The Publish workflow publishes the version to npm with provenance when npm does not have it yet, then tags the commit (for example `0.2.0`). A push that keeps the version publishes nothing.
+
 The tests run the nodes against a scripted API (`test/helpers.ts`); they do not need a Unimsg server.
 
 ## Resources
