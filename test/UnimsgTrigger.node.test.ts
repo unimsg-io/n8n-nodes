@@ -161,13 +161,12 @@ describe('Unimsg Trigger webhook', () => {
 		return { ctx, res };
 	}
 
-	it('starts the workflow with the event, the delivery id and the payload', async () => {
+	it('starts the workflow flat: the event name next to the payload fields', async () => {
 		const { ctx } = delivery();
 		const result = await new UnimsgTrigger().webhook.call(ctx as never);
 		expect(result.workflowData?.[0][0].json).toEqual({
 			event: 'message.created',
-			svix_id: 'msg_1',
-			data: JSON.parse(body),
+			...JSON.parse(body),
 		});
 	});
 

@@ -14,30 +14,36 @@ import {
 	channelAccountFields,
 	channelAccountOperations,
 } from './descriptions/ChannelAccountDescription';
-import { contactFields, contactOperations } from './descriptions/ContactDescription';
 import {
-	contactIdentityFields,
-	contactIdentityOperations,
-} from './descriptions/ContactIdentityDescription';
+	contactChannelFields,
+	contactChannelOperations,
+} from './descriptions/ContactChannelDescription';
+import { contactFields, contactOperations } from './descriptions/ContactDescription';
 import { conversationFields, conversationOperations } from './descriptions/ConversationDescription';
+import { memberFields, memberOperations } from './descriptions/MemberDescription';
 import { messageFields, messageOperations } from './descriptions/MessageDescription';
 import {
 	buildContactBody,
+	channelName,
+	contactKeyType,
 	contactMatches,
 	getList,
 	mergeTags,
+	resolveContactId,
+	resolveIdentityId,
 	splitList,
 	unimsgApiRequest,
 	unimsgApiRequestAllItems,
 } from './GenericFunctions';
+import { buildMessagePayload, type Fail } from './MessageBody';
 
 /** Contacts are read with `search`; this caps how many hits an upsert compares. */
 const UPSERT_SEARCH_LIMIT = 500;
 
 export class Unimsg implements INodeType {
-	// Programmatic style: Create or Update, Add/Remove Tags and "return all" need several
-	// dependent API calls per item (search then write, read then merge then write, paging
-	// by offset for contacts and by cursor elsewhere), which declarative routing cannot express.
+	// Programmatic style: looking a contact up by email or phone before acting, merging tags,
+	// replying from a message ID and reading lists by offset or cursor all take several
+	// dependent API calls per item, which declarative routing cannot express.
 	description: INodeTypeDescription = {
 		displayName: 'Unimsg',
 		name: 'unimsg',
@@ -60,8 +66,9 @@ export class Unimsg implements INodeType {
 				options: [
 					{ name: 'Channel Account', value: 'channelAccount' },
 					{ name: 'Contact', value: 'contact' },
-					{ name: 'Contact Identity', value: 'contactIdentity' },
+					{ name: 'Contact Channel', value: 'contactIdentity' },
 					{ name: 'Conversation', value: 'conversation' },
+					{ name: 'Member', value: 'member' },
 					{ name: 'Message', value: 'message' },
 				],
 				default: 'message',
@@ -70,10 +77,12 @@ export class Unimsg implements INodeType {
 			...messageFields,
 			...contactOperations,
 			...contactFields,
-			...contactIdentityOperations,
-			...contactIdentityFields,
+			...contactChannelOperations,
+			...contactChannelFields,
 			...conversationOperations,
 			...conversationFields,
+			...memberOperations,
+			...memberFields,
 			...channelAccountOperations,
 			...channelAccountFields,
 		],
@@ -84,10 +93,17 @@ export class Unimsg implements INodeType {
 			async getChannelAccounts(this: ILoadOptionsFunctions): Promise<INodePropertyOptions[]> {
 				const accounts = await unimsgApiRequestAllItems.call(this, '/channel-accounts');
 				return accounts.map((account) => ({
-					name: `${account.name as string} (${account.channel_type as string})`,
+					name: `${account.name as string} (${channelName(account.channel_type)})`,
 					value: account.id as string,
 					description: (account.identifier as string) || undefined,
 				}));
+			},
+			async getChannelTypes(this: ILoadOptionsFunctions): Promise<INodePropertyOptions[]> {
+				const accounts = await unimsgApiRequestAllItems.call(this, '/channel-accounts');
+				const types = [...new Set(accounts.map((account) => account.channel_type as string))];
+				return types
+					.map((type) => ({ name: channelName(type), value: type }))
+					.sort((a, b) => a.name.localeCompare(b.name));
 			},
 		},
 	};
@@ -110,10 +126,13 @@ export class Unimsg implements INodeType {
 						responseData = await executeContact.call(this, operation, i);
 						break;
 					case 'contactIdentity':
-						responseData = await executeContactIdentity.call(this, operation, i);
+						responseData = await executeContactChannel.call(this, operation, i);
 						break;
 					case 'conversation':
 						responseData = await executeConversation.call(this, operation, i);
+						break;
+					case 'member':
+						responseData = await getList.call(this, i, '/members');
 						break;
 					case 'channelAccount':
 						responseData = await executeChannelAccount.call(this, operation, i);
@@ -160,6 +179,18 @@ function pathId(value: string): string {
 	return encodeURIComponent(value.trim());
 }
 
+/** A form mistake the person can fix: reported as the node's own error, never as an API failure. */
+function failer(ctx: IExecuteFunctions, i: number): Fail {
+	return (message) => {
+		throw new NodeOperationError(ctx.getNode(), message, { itemIndex: i });
+	};
+}
+
+/** Stable across retries of the same step, so "Retry On Fail" cannot send a message twice. */
+function defaultIdempotencyKey(ctx: IExecuteFunctions, i: number): string {
+	return `n8n:${ctx.getExecutionId()}:${ctx.getNode().id}:${i}`;
+}
+
 // ---------------------------------------------------------------- message
 
 async function executeMessage(
@@ -169,53 +200,44 @@ async function executeMessage(
 ): Promise<Result> {
 	switch (operation) {
 		case 'send': {
-			const messageType = this.getNodeParameter('messageType', i) as string;
-			const extra = this.getNodeParameter('additionalFields', i, {}) as IDataObject;
+			const kind = this.getNodeParameter('messageType', i) as string;
+			const options = this.getNodeParameter('options', i, {}) as IDataObject;
+			const form: IDataObject = {};
+			for (const name of [
+				'content',
+				'mediaUrl',
+				'caption',
+				'latitude',
+				'longitude',
+				'locationName',
+				'address',
+				'question',
+				'pollOptions',
+				'allowMultiple',
+				'bodyText',
+				'buttons',
+				'buttonText',
+				'url',
+				'listItems',
+				'otherType',
+				'metadata',
+			]) {
+				// n8n omits fields hidden for this type; null (not undefined) keeps it from throwing.
+				form[name] = this.getNodeParameter(name, i, null) as IDataObject[string];
+			}
 
 			const body: IDataObject = {
 				channel_account_id: this.getNodeParameter('channelAccountId', i) as string,
 				contact_id_or_identity: (this.getNodeParameter('recipient', i) as string).trim(),
-				message_type: messageType,
+				...buildMessagePayload(kind, form, failer(this, i)),
 			};
-			if (messageType === 'text') {
-				body.content = this.getNodeParameter('content', i) as string;
-			}
-			if (
-				['image', 'video', 'audio', 'voice', 'document', 'sticker', 'gif'].includes(messageType)
-			) {
-				body.media_url = (this.getNodeParameter('mediaUrl', i) as string).trim();
-			}
-			if (
-				[
-					'location',
-					'contact',
-					'event',
-					'poll',
-					'buttons',
-					'list',
-					'cta_url',
-					'cta_copy',
-					'cta_call',
-					'request_phone',
-					'carousel',
-				].includes(messageType)
-			) {
-				body.metadata = parseMetadata(this, this.getNodeParameter('metadata', i), i);
-			}
-			if (extra.caption) body.caption = extra.caption;
-			if (extra.replyToMessageId) body.reply_to_message_id = extra.replyToMessageId;
-
+			if (options.replyToMessageId) body.reply_to_message_id = options.replyToMessageId;
 			const delivery: IDataObject = {};
-			if (extra.deadlineSeconds) delivery.deadline_seconds = extra.deadlineSeconds;
-			if (extra.onLimit) delivery.on_limit = extra.onLimit;
+			if (options.deadlineSeconds) delivery.deadline_seconds = options.deadlineSeconds;
+			if (options.onLimit) delivery.on_limit = options.onLimit;
 			if (Object.keys(delivery).length > 0) body.delivery = delivery;
 
-			// The API requires an Idempotency-Key on every send. The default is stable across
-			// retries of the same step, so "Retry On Fail" cannot send a message twice.
-			const idempotencyKey =
-				(extra.idempotencyKey as string | undefined)?.trim() ||
-				`n8n:${this.getExecutionId()}:${this.getNode().id}:${i}`;
-
+			const key = (options.idempotencyKey as string | undefined)?.trim();
 			return await unimsgApiRequest.call(
 				this,
 				'POST',
@@ -223,8 +245,36 @@ async function executeMessage(
 				body,
 				{},
 				{
-					'Idempotency-Key': idempotencyKey,
+					'Idempotency-Key': key || defaultIdempotencyKey(this, i),
 				},
+			);
+		}
+		case 'reply': {
+			const messageId = (this.getNodeParameter('messageId', i) as string).trim();
+			const original = await unimsgApiRequest.call(this, 'GET', `/messages/${pathId(messageId)}`);
+			if (!original.contact_id) {
+				throw new NodeOperationError(this.getNode(), 'This message has no contact to reply to', {
+					itemIndex: i,
+					description: 'Messages in group chats cannot be answered with Reply. Use Send instead.',
+				});
+			}
+			const content = (this.getNodeParameter('content', i) as string).trim();
+			if (content === '') {
+				throw new NodeOperationError(this.getNode(), 'Text is required', { itemIndex: i });
+			}
+			return await unimsgApiRequest.call(
+				this,
+				'POST',
+				'/messages',
+				{
+					channel_account_id: original.channel_account_id,
+					contact_id_or_identity: original.contact_id,
+					message_type: 'text',
+					content,
+					reply_to_message_id: original.id,
+				},
+				{},
+				{ 'Idempotency-Key': defaultIdempotencyKey(this, i) },
 			);
 		}
 		case 'get': {
@@ -235,35 +285,15 @@ async function executeMessage(
 			const filters = this.getNodeParameter('filters', i, {}) as IDataObject;
 			const qs: IDataObject = {};
 			if (filters.channelAccountId) qs.channel_account_id = filters.channelAccountId;
-			if (filters.contactId) qs.contact_id = filters.contactId;
+			if (filters.contactId) {
+				qs.contact_id = await resolveContactId.call(this, filters.contactId as string, i);
+			}
 			if (filters.direction) qs.direction = filters.direction;
 			return await getList.call(this, i, '/messages', qs);
 		}
 		default:
 			return unknownOperation(this, operation, i);
 	}
-}
-
-function parseMetadata(ctx: IExecuteFunctions, raw: unknown, i: number): IDataObject {
-	let value = raw;
-	if (typeof raw === 'string') {
-		try {
-			value = JSON.parse(raw);
-		} catch {
-			throw new NodeOperationError(ctx.getNode(), 'Metadata is not valid JSON', { itemIndex: i });
-		}
-	}
-	if (
-		typeof value !== 'object' ||
-		value === null ||
-		Array.isArray(value) ||
-		Object.keys(value).length === 0
-	) {
-		throw new NodeOperationError(ctx.getNode(), 'Metadata must be a non-empty JSON object', {
-			itemIndex: i,
-		});
-	}
-	return value as IDataObject;
 }
 
 // ---------------------------------------------------------------- contact
@@ -277,16 +307,27 @@ async function executeContact(
 		case 'create': {
 			const fields = {
 				...(this.getNodeParameter('additionalFields', i, {}) as IDataObject),
+				firstName: this.getNodeParameter('firstName', i, '') as string,
+				lastName: this.getNodeParameter('lastName', i, '') as string,
 				email: this.getNodeParameter('email', i, '') as string,
 				phone: this.getNodeParameter('phone', i, '') as string,
-				identities: this.getNodeParameter('identities', i, {}) as IDataObject,
 			};
 			return await unimsgApiRequest.call(this, 'POST', '/contacts', buildContactBody(fields));
 		}
 		case 'upsert': {
-			const matchBy = this.getNodeParameter('matchBy', i) as 'email' | 'phone';
-			const value = (this.getNodeParameter(matchBy, i) as string).trim();
-			const fields = this.getNodeParameter('additionalFields', i, {}) as IDataObject;
+			const value = (this.getNodeParameter('emailOrPhone', i) as string).trim();
+			const matchBy = contactKeyType(value);
+			if (matchBy === undefined) {
+				throw new NodeOperationError(this.getNode(), 'Enter an email address or a phone number', {
+					itemIndex: i,
+					description: `"${value}" is neither`,
+				});
+			}
+			const fields = {
+				...(this.getNodeParameter('additionalFields', i, {}) as IDataObject),
+				firstName: this.getNodeParameter('firstName', i, '') as string,
+				lastName: this.getNodeParameter('lastName', i, '') as string,
+			};
 
 			const hits = await unimsgApiRequestAllItems.call(
 				this,
@@ -312,33 +353,48 @@ async function executeContact(
 			);
 		}
 		case 'get': {
-			const id = this.getNodeParameter('contactId', i) as string;
+			const id = await resolveContactId.call(
+				this,
+				this.getNodeParameter('contactId', i) as string,
+				i,
+			);
 			return await unimsgApiRequest.call(this, 'GET', `/contacts/${pathId(id)}`);
 		}
 		case 'getAll': {
-			const filters = this.getNodeParameter('filters', i, {}) as IDataObject;
-			const qs: IDataObject = {};
-			if (filters.search) qs.search = filters.search;
-			return await getList.call(this, i, '/contacts', qs, 'offset');
+			const search = (this.getNodeParameter('search', i, '') as string).trim();
+			return await getList.call(this, i, '/contacts', search ? { search } : {}, 'offset');
 		}
 		case 'update': {
-			const id = this.getNodeParameter('contactId', i) as string;
+			const id = await resolveContactId.call(
+				this,
+				this.getNodeParameter('contactId', i) as string,
+				i,
+			);
 			const body = buildContactBody(this.getNodeParameter('updateFields', i, {}) as IDataObject);
 			if (Object.keys(body).length === 0) {
 				throw new NodeOperationError(this.getNode(), 'Add at least one field to update', {
 					itemIndex: i,
+					description: 'Use "Add Field" under Update Fields.',
 				});
 			}
 			return await unimsgApiRequest.call(this, 'PATCH', `/contacts/${pathId(id)}`, body);
 		}
 		case 'delete': {
-			const id = this.getNodeParameter('contactId', i) as string;
+			const id = await resolveContactId.call(
+				this,
+				this.getNodeParameter('contactId', i) as string,
+				i,
+			);
 			await unimsgApiRequest.call(this, 'DELETE', `/contacts/${pathId(id)}`);
 			return { deleted: true, id };
 		}
 		case 'addTags':
 		case 'removeTags': {
-			const id = this.getNodeParameter('contactId', i) as string;
+			const id = await resolveContactId.call(
+				this,
+				this.getNodeParameter('contactId', i) as string,
+				i,
+			);
 			const tags = splitList(this.getNodeParameter('tagList', i) as string);
 			if (tags.length === 0) {
 				throw new NodeOperationError(this.getNode(), 'Enter at least one tag', { itemIndex: i });
@@ -355,36 +411,38 @@ async function executeContact(
 	}
 }
 
-// ---------------------------------------------------------------- contact identity
+// ---------------------------------------------------------------- contact channel
 
-async function executeContactIdentity(
+async function executeContactChannel(
 	this: IExecuteFunctions,
 	operation: string,
 	i: number,
 ): Promise<Result> {
-	const contactId = pathId(this.getNodeParameter('contactId', i) as string);
+	const contactId = await resolveContactId.call(
+		this,
+		this.getNodeParameter('contactId', i) as string,
+		i,
+	);
+	const base = `/contacts/${pathId(contactId)}/identities`;
 	switch (operation) {
 		case 'getAll':
 			// A contact has a handful of addresses, so this list has no Return All / Limit pair.
-			return await unimsgApiRequestAllItems.call(this, `/contacts/${contactId}/identities`);
-		case 'add': {
-			const body: IDataObject = {
+			return await unimsgApiRequestAllItems.call(this, base);
+		case 'add':
+			return await unimsgApiRequest.call(this, 'POST', base, {
 				channel_type: this.getNodeParameter('channelType', i) as string,
 				identifier_value: (this.getNodeParameter('identifierValue', i) as string).trim(),
-			};
-			const identifierType = this.getNodeParameter('identifierType', i, '') as string;
-			if (identifierType) body.identifier_type = identifierType;
-			return await unimsgApiRequest.call(this, 'POST', `/contacts/${contactId}/identities`, body);
-		}
+			});
 		case 'optOut':
 		case 'optIn': {
-			const identityId = pathId(this.getNodeParameter('identityId', i) as string);
-			const action = operation === 'optOut' ? 'opt-out' : 'opt-in';
-			return await unimsgApiRequest.call(
+			const identityId = await resolveIdentityId.call(
 				this,
-				'POST',
-				`/contacts/${contactId}/identities/${identityId}/${action}`,
+				contactId,
+				this.getNodeParameter('identity', i) as string,
+				i,
 			);
+			const action = operation === 'optOut' ? 'opt-out' : 'opt-in';
+			return await unimsgApiRequest.call(this, 'POST', `${base}/${pathId(identityId)}/${action}`);
 		}
 		default:
 			return unknownOperation(this, operation, i);
@@ -407,7 +465,9 @@ async function executeConversation(
 			const filters = this.getNodeParameter('filters', i, {}) as IDataObject;
 			const qs: IDataObject = {};
 			if (filters.channelAccountId) qs.channel_account_id = filters.channelAccountId;
-			if (filters.contactId) qs.contact_id = filters.contactId;
+			if (filters.contactId) {
+				qs.contact_id = await resolveContactId.call(this, filters.contactId as string, i);
+			}
 			if (filters.status) qs.status = filters.status;
 			return await getList.call(this, i, '/conversations', qs);
 		}

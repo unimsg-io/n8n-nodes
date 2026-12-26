@@ -41,8 +41,7 @@ export const conversationFields: INodeProperties[] = [
 		required: true,
 		default: '',
 		displayOptions: { show: { ...show, operation: ['get', 'getMessages'] } },
-		description:
-			'The ID of the conversation. Reading messages needs both the conversations:read and messages:read scopes.',
+		description: 'After a Unimsg Trigger on a message, this is the conversation_id field',
 	},
 	{
 		displayName: 'Return All',
@@ -79,10 +78,11 @@ export const conversationFields: INodeProperties[] = [
 					'Only conversations on this channel account. Choose from the list, or specify an ID using an <a href="https://docs.n8n.io/code/expressions/">expression</a>.',
 			},
 			{
-				displayName: 'Contact ID',
+				displayName: 'Contact',
 				name: 'contactId',
 				type: 'string',
 				default: '',
+				placeholder: 'Contact ID, email or phone number',
 			},
 			{
 				displayName: 'Status',

@@ -1,22 +1,18 @@
 import type { INodeProperties } from 'n8n-workflow';
 
-const show = { resource: ['message'] };
+import { CAPTION_TYPES, MEDIA_TYPES } from '../MessageBody';
 
-/** `message_type` values the public API accepts (docs/plans/0059 in the unimsg repo). */
-const MEDIA_TYPES = ['image', 'video', 'audio', 'voice', 'document', 'sticker', 'gif'];
-const STRUCTURED_TYPES = [
-	'location',
-	'contact',
-	'event',
-	'poll',
-	'buttons',
-	'list',
-	'cta_url',
-	'cta_copy',
-	'cta_call',
-	'request_phone',
-	'carousel',
-];
+const show = { resource: ['message'] };
+const send = { ...show, operation: ['send'] };
+
+const channelAccountOption = (description: string): INodeProperties => ({
+	displayName: 'Channel Account Name or ID',
+	name: 'channelAccountId',
+	type: 'options',
+	typeOptions: { loadOptionsMethod: 'getChannelAccounts' },
+	default: '',
+	description: `${description} Choose from the list, or specify an ID using an <a href="https://docs.n8n.io/code/expressions/">expression</a>`,
+});
 
 export const messageOperations: INodeProperties[] = [
 	{
@@ -39,9 +35,15 @@ export const messageOperations: INodeProperties[] = [
 				action: 'Get many messages',
 			},
 			{
+				name: 'Reply',
+				value: 'reply',
+				description: 'Reply to a message on the same channel, with just its ID and your text',
+				action: 'Reply to a message',
+			},
+			{
 				name: 'Send',
 				value: 'send',
-				description: 'Send a message to a contact on a channel account',
+				description: 'Send a message to a contact',
 				action: 'Send a message',
 			},
 		],
@@ -50,58 +52,272 @@ export const messageOperations: INodeProperties[] = [
 ];
 
 export const messageFields: INodeProperties[] = [
-	// ----- send -----
+	// ----- send: who and what -----
 	{
-		displayName: 'Channel Account Name or ID',
-		name: 'channelAccountId',
-		type: 'options',
+		...channelAccountOption('The channel account to send from.'),
 		required: true,
-		default: '',
-		typeOptions: { loadOptionsMethod: 'getChannelAccounts' },
-		displayOptions: { show: { ...show, operation: ['send'] } },
-		description:
-			'The channel account to send from. Choose from the list, or specify an ID using an <a href="https://docs.n8n.io/code/expressions/">expression</a>.',
+		displayOptions: { show: send },
 	},
 	{
-		displayName: 'Recipient',
+		displayName: 'To',
 		name: 'recipient',
 		type: 'string',
 		required: true,
 		default: '',
-		placeholder: 'Contact ID, phone number, email or handle',
-		displayOptions: { show: { ...show, operation: ['send'] } },
+		placeholder: 'Phone number, email, @username or contact ID',
+		displayOptions: { show: send },
 		description:
-			'An existing contact ID, or a raw channel identifier (phone number, email or handle). An identifier Unimsg has not seen yet creates a contact.',
+			'Who gets the message. A new phone number, email or handle creates a contact for you.',
 	},
 	{
 		displayName: 'Message Type',
 		name: 'messageType',
 		type: 'options',
 		default: 'text',
-		displayOptions: { show: { ...show, operation: ['send'] } },
+		displayOptions: { show: send },
 		options: [
 			{ name: 'Audio', value: 'audio' },
-			{ name: 'Buttons', value: 'buttons' },
-			{ name: 'Carousel', value: 'carousel' },
-			{ name: 'Contact Card', value: 'contact' },
-			{ name: 'CTA Call', value: 'cta_call' },
-			{ name: 'CTA Copy', value: 'cta_copy' },
-			{ name: 'CTA URL', value: 'cta_url' },
+			{ name: 'Buttons', value: 'buttons', description: 'Text with up to 3 reply buttons' },
 			{ name: 'Document', value: 'document' },
-			{ name: 'Event', value: 'event' },
 			{ name: 'GIF', value: 'gif' },
 			{ name: 'Image', value: 'image' },
-			{ name: 'List', value: 'list' },
+			{
+				name: 'Link Button',
+				value: 'cta_url',
+				description: 'Text with one button that opens a link',
+			},
+			{ name: 'List', value: 'list', description: 'Text with a menu of choices' },
 			{ name: 'Location', value: 'location' },
+			{
+				name: 'Other (JSON)',
+				value: 'other',
+				description: 'Event, contact card, carousel and more',
+			},
 			{ name: 'Poll', value: 'poll' },
-			{ name: 'Request Phone', value: 'request_phone' },
 			{ name: 'Sticker', value: 'sticker' },
 			{ name: 'Text', value: 'text' },
 			{ name: 'Video', value: 'video' },
 			{ name: 'Voice Note', value: 'voice' },
 		],
+		description: 'A channel can refuse a type it does not support, and says so in the error',
+	},
+
+	// ----- send: the form of each type -----
+	{
+		displayName: 'Text',
+		name: 'content',
+		type: 'string',
+		typeOptions: { rows: 4 },
+		required: true,
+		default: '',
+		displayOptions: { show: { ...send, messageType: ['text'] } },
+	},
+	{
+		displayName: 'File URL',
+		name: 'mediaUrl',
+		type: 'string',
+		required: true,
+		default: '',
+		placeholder: 'https://example.com/file.jpg',
+		displayOptions: { show: { ...send, messageType: MEDIA_TYPES } },
+		description: 'Public link to the file. The channel downloads it from there.',
+	},
+	{
+		displayName: 'Caption',
+		name: 'caption',
+		type: 'string',
+		default: '',
+		displayOptions: { show: { ...send, messageType: CAPTION_TYPES } },
+		description: 'Optional text shown with the file',
+	},
+	{
+		displayName: 'Latitude',
+		name: 'latitude',
+		type: 'number',
+		required: true,
+		default: 0,
+		typeOptions: { numberPrecision: 6 },
+		displayOptions: { show: { ...send, messageType: ['location'] } },
+	},
+	{
+		displayName: 'Longitude',
+		name: 'longitude',
+		type: 'number',
+		required: true,
+		default: 0,
+		typeOptions: { numberPrecision: 6 },
+		displayOptions: { show: { ...send, messageType: ['location'] } },
+	},
+	{
+		displayName: 'Place Name',
+		name: 'locationName',
+		type: 'string',
+		default: '',
+		displayOptions: { show: { ...send, messageType: ['location'] } },
+	},
+	{
+		displayName: 'Address',
+		name: 'address',
+		type: 'string',
+		default: '',
+		displayOptions: { show: { ...send, messageType: ['location'] } },
+	},
+	{
+		displayName: 'Question',
+		name: 'question',
+		type: 'string',
+		required: true,
+		default: '',
+		displayOptions: { show: { ...send, messageType: ['poll'] } },
+	},
+	{
+		displayName: 'Answers',
+		name: 'pollOptions',
+		type: 'string',
+		typeOptions: { multipleValues: true, multipleValueButtonText: 'Add Answer' },
+		required: true,
+		default: [],
+		displayOptions: { show: { ...send, messageType: ['poll'] } },
+		description: 'Two to twelve answers',
+	},
+	{
+		displayName: 'Allow Several Answers',
+		name: 'allowMultiple',
+		type: 'boolean',
+		default: false,
+		displayOptions: { show: { ...send, messageType: ['poll'] } },
+	},
+	{
+		displayName: 'Message Text',
+		name: 'bodyText',
+		type: 'string',
+		typeOptions: { rows: 3 },
+		required: true,
+		default: '',
+		displayOptions: { show: { ...send, messageType: ['buttons', 'cta_url', 'list'] } },
+	},
+	{
+		displayName: 'Buttons',
+		name: 'buttons',
+		type: 'string',
+		typeOptions: { multipleValues: true, multipleValueButtonText: 'Add Button' },
+		required: true,
+		default: [],
+		displayOptions: { show: { ...send, messageType: ['buttons'] } },
 		description:
-			'What to send. A channel can refuse a type it does not support; the API then answers with an error.',
+			'One to three buttons. When the contact taps one, the reply contains the button text.',
+	},
+	{
+		displayName: 'Button Text',
+		name: 'buttonText',
+		type: 'string',
+		required: true,
+		default: '',
+		displayOptions: { show: { ...send, messageType: ['cta_url', 'list'] } },
+		description: 'The label on the button',
+	},
+	{
+		displayName: 'Link',
+		name: 'url',
+		type: 'string',
+		required: true,
+		default: '',
+		placeholder: 'https://example.com',
+		displayOptions: { show: { ...send, messageType: ['cta_url'] } },
+	},
+	{
+		displayName: 'Items',
+		name: 'listItems',
+		type: 'string',
+		typeOptions: { multipleValues: true, multipleValueButtonText: 'Add Item' },
+		required: true,
+		default: [],
+		displayOptions: { show: { ...send, messageType: ['list'] } },
+		description:
+			'The choices in the menu (up to 10). The reply contains the item the contact picked.',
+	},
+	{
+		displayName: 'Type',
+		name: 'otherType',
+		type: 'options',
+		default: 'carousel',
+		displayOptions: { show: { ...send, messageType: ['other'] } },
+		options: [
+			{ name: 'Call Button', value: 'cta_call' },
+			{ name: 'Carousel', value: 'carousel' },
+			{ name: 'Contact Card', value: 'contact' },
+			{ name: 'Copy-Code Button', value: 'cta_copy' },
+			{ name: 'Event', value: 'event' },
+			{ name: 'Request Phone Number', value: 'request_phone' },
+		],
+	},
+	{
+		displayName: 'Content (JSON)',
+		name: 'metadata',
+		type: 'json',
+		required: true,
+		default: '{}',
+		displayOptions: { show: { ...send, messageType: ['other'] } },
+		description:
+			'The message body as a JSON object. Unimsg checks it against the channel before sending and tells you what is wrong.',
+	},
+	{
+		displayName: 'Options',
+		name: 'options',
+		type: 'collection',
+		placeholder: 'Add Option',
+		default: {},
+		displayOptions: { show: send },
+		options: [
+			{
+				displayName: 'If the Send Limit Is Reached',
+				name: 'onLimit',
+				type: 'options',
+				default: 'queue',
+				options: [
+					{ name: 'Fail Right Away', value: 'reject' },
+					{ name: 'Wait and Send Later', value: 'queue' },
+				],
+				description:
+					'What to do when the channel account has used up its daily limit for new contacts',
+			},
+			{
+				displayName: 'Idempotency Key',
+				name: 'idempotencyKey',
+				type: 'string',
+				default: '',
+				description:
+					'Sending the same key twice sends once. Leave empty to protect retries of this step automatically.',
+			},
+			{
+				displayName: 'Reply To Message ID',
+				name: 'replyToMessageId',
+				type: 'string',
+				default: '',
+				description: 'Show this message as a reply to another one',
+			},
+			{
+				displayName: 'Wait at Most (Seconds)',
+				name: 'deadlineSeconds',
+				type: 'number',
+				typeOptions: { minValue: 1, maxValue: 604800 },
+				default: 60,
+				description: 'How long a waiting message may wait before it fails as expired',
+			},
+		],
+	},
+
+	// ----- reply -----
+	{
+		displayName: 'Message ID',
+		name: 'messageId',
+		type: 'string',
+		required: true,
+		default: '',
+		placeholder: 'ID of the message to answer',
+		displayOptions: { show: { ...show, operation: ['reply'] } },
+		description:
+			'The message you are replying to. After a Unimsg Trigger this is the ID of the incoming message. The reply goes to the same contact on the same channel account.',
 	},
 	{
 		displayName: 'Text',
@@ -110,82 +326,7 @@ export const messageFields: INodeProperties[] = [
 		typeOptions: { rows: 4 },
 		required: true,
 		default: '',
-		displayOptions: { show: { ...show, operation: ['send'], messageType: ['text'] } },
-		description: 'The message text (up to 65,536 characters)',
-	},
-	{
-		displayName: 'Media URL',
-		name: 'mediaUrl',
-		type: 'string',
-		required: true,
-		default: '',
-		placeholder: 'https://example.com/file.jpg',
-		displayOptions: { show: { ...show, operation: ['send'], messageType: MEDIA_TYPES } },
-		description:
-			'Public http(s) URL the channel adapter fetches the file from. It is subject to the outbound media host allowlist.',
-	},
-	{
-		displayName: 'Metadata (JSON)',
-		name: 'metadata',
-		type: 'json',
-		required: true,
-		default: '{}',
-		displayOptions: { show: { ...show, operation: ['send'], messageType: STRUCTURED_TYPES } },
-		description:
-			'Structured body of the message, validated against the channel’s message-type schema before sending. Must be a non-empty JSON object.',
-	},
-	{
-		displayName: 'Additional Fields',
-		name: 'additionalFields',
-		type: 'collection',
-		placeholder: 'Add Field',
-		default: {},
-		displayOptions: { show: { ...show, operation: ['send'] } },
-		options: [
-			{
-				displayName: 'Caption',
-				name: 'caption',
-				type: 'string',
-				default: '',
-				displayOptions: { show: { '/messageType': ['image', 'video', 'document', 'gif'] } },
-				description: 'Caption shown with the media',
-			},
-			{
-				displayName: 'Deadline (Seconds)',
-				name: 'deadlineSeconds',
-				type: 'number',
-				typeOptions: { minValue: 1, maxValue: 604800 },
-				default: 60,
-				description:
-					'How long the message may wait for the channel’s cold-contact budget before it fails as expired',
-			},
-			{
-				displayName: 'Idempotency Key',
-				name: 'idempotencyKey',
-				type: 'string',
-				default: '',
-				description:
-					'Sending the same key twice sends once. Leave empty to use the execution ID, node and item number, so a retried step does not send twice.',
-			},
-			{
-				displayName: 'On Cold-Contact Limit',
-				name: 'onLimit',
-				type: 'options',
-				default: 'queue',
-				options: [
-					{ name: 'Queue Until Budget Frees', value: 'queue' },
-					{ name: 'Fail Immediately', value: 'reject' },
-				],
-				description: 'What to do when the channel account has reached its cold-contact budget',
-			},
-			{
-				displayName: 'Reply To Message ID',
-				name: 'replyToMessageId',
-				type: 'string',
-				default: '',
-				description: 'ID of a message to reply to',
-			},
-		],
+		displayOptions: { show: { ...show, operation: ['reply'] } },
 	},
 
 	// ----- get -----
@@ -196,7 +337,6 @@ export const messageFields: INodeProperties[] = [
 		required: true,
 		default: '',
 		displayOptions: { show: { ...show, operation: ['get'] } },
-		description: 'The ID of the message',
 	},
 
 	// ----- getAll -----
@@ -225,20 +365,13 @@ export const messageFields: INodeProperties[] = [
 		default: {},
 		displayOptions: { show: { ...show, operation: ['getAll'] } },
 		options: [
+			channelAccountOption('Only messages on this channel account.'),
 			{
-				displayName: 'Channel Account Name or ID',
-				name: 'channelAccountId',
-				type: 'options',
-				typeOptions: { loadOptionsMethod: 'getChannelAccounts' },
-				default: '',
-				description:
-					'Only messages on this channel account. Choose from the list, or specify an ID using an <a href="https://docs.n8n.io/code/expressions/">expression</a>.',
-			},
-			{
-				displayName: 'Contact ID',
+				displayName: 'Contact',
 				name: 'contactId',
 				type: 'string',
 				default: '',
+				placeholder: 'Contact ID, email or phone number',
 				description: 'Only messages with this contact',
 			},
 			{
@@ -247,8 +380,8 @@ export const messageFields: INodeProperties[] = [
 				type: 'options',
 				default: 'inbound',
 				options: [
-					{ name: 'Inbound', value: 'inbound' },
-					{ name: 'Outbound', value: 'outbound' },
+					{ name: 'Received', value: 'inbound' },
+					{ name: 'Sent', value: 'outbound' },
 				],
 			},
 		],

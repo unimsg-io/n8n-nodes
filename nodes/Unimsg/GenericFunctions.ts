@@ -7,7 +7,7 @@ import type {
 	ILoadOptionsFunctions,
 	IWebhookFunctions,
 } from 'n8n-workflow';
-import { NodeApiError } from 'n8n-workflow';
+import { NodeApiError, NodeOperationError } from 'n8n-workflow';
 
 export type UnimsgContext =
 	| IExecuteFunctions
@@ -227,4 +227,107 @@ export function sameEmail(a: unknown, b: unknown): boolean {
 			.trim()
 			.toLowerCase();
 	return norm(a) !== '' && norm(a) === norm(b);
+}
+
+/** Tells an email from a phone number; anything else (a name, say) cannot be matched exactly. */
+export function contactKeyType(value: string): 'email' | 'phone' | undefined {
+	const input = value.trim();
+	if (input.includes('@')) return 'email';
+	return input.replace(/\D/g, '').length >= 5 ? 'phone' : undefined;
+}
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function isUuid(value: string): boolean {
+	return UUID_PATTERN.test(value.trim());
+}
+
+/** Largest number of search hits compared when looking a contact up by email or phone. */
+const LOOKUP_LIMIT = 500;
+
+/**
+ * Lets every "Contact" field take an ID, an email address or a phone number.
+ * An ID is used as is; an email or phone is searched and must match exactly, so a partial
+ * search hit is never mistaken for the contact.
+ */
+export async function resolveContactId(
+	this: IExecuteFunctions,
+	value: string,
+	itemIndex: number,
+): Promise<string> {
+	const input = value.trim();
+	if (isUuid(input)) return input;
+
+	const matchBy = contactKeyType(input);
+	if (matchBy === undefined) {
+		throw new NodeOperationError(
+			this.getNode(),
+			'Enter a contact ID, an email address or a phone number',
+			{ itemIndex, description: `"${input}" is none of these` },
+		);
+	}
+
+	const hits = await unimsgApiRequestAllItems.call(
+		this,
+		'/contacts',
+		{ search: input },
+		LOOKUP_LIMIT,
+		'offset',
+	);
+	const found = hits.find((contact) => contactMatches(contact, matchBy, input));
+	if (!found) {
+		throw new NodeOperationError(this.getNode(), `No contact found for "${input}"`, {
+			itemIndex,
+			description: 'Check the email or phone number, or use the contact ID.',
+		});
+	}
+	return found.id as string;
+}
+
+/** An identity is given as its ID, or as the address itself (phone, email or handle). */
+export async function resolveIdentityId(
+	this: IExecuteFunctions,
+	contactId: string,
+	value: string,
+	itemIndex: number,
+): Promise<string> {
+	const input = value.trim();
+	if (isUuid(input)) return input;
+
+	const identities = await unimsgApiRequestAllItems.call(
+		this,
+		`/contacts/${encodeURIComponent(contactId)}/identities`,
+	);
+	const wanted = input.replace(/^@/, '').toLowerCase();
+	const found = identities.find((identity) => {
+		const address = String(identity.identifier_value ?? '');
+		return (
+			address.replace(/^@/, '').toLowerCase() === wanted ||
+			samePhone(address, input) ||
+			sameEmail(address, input)
+		);
+	});
+	if (!found) {
+		throw new NodeOperationError(this.getNode(), `This contact has no channel address "${input}"`, {
+			itemIndex,
+			description: 'Use Contact Channel → Get Many to see the addresses of a contact.',
+		});
+	}
+	return found.id as string;
+}
+
+/** What people call each channel, so a list shows "WhatsApp" and not the adapter's slug. */
+const CHANNEL_NAMES: Record<string, string> = {
+	baileys: 'WhatsApp',
+	telego: 'Telegram',
+	livechat: 'Live Chat',
+	instago: 'Instagram',
+	balgo: 'Bale',
+	rubigo: 'Rubika',
+	eitago: 'Eitaa',
+};
+
+export function channelName(type: unknown): string {
+	const slug = String(type);
+	return CHANNEL_NAMES[slug] ?? slug;
 }

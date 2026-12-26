@@ -11,7 +11,11 @@ import type {
 } from 'n8n-workflow';
 import { NodeApiError, NodeConnectionTypes, NodeOperationError } from 'n8n-workflow';
 
-import { unimsgApiRequest, unimsgApiRequestAllItems } from '../Unimsg/GenericFunctions';
+import {
+	channelName,
+	unimsgApiRequest,
+	unimsgApiRequestAllItems,
+} from '../Unimsg/GenericFunctions';
 import { verifySvixSignature } from './svix';
 
 interface StoredEndpoint {
@@ -76,7 +80,10 @@ export class UnimsgTrigger implements INodeType {
 	description: INodeTypeDescription = {
 		displayName: 'Unimsg Trigger',
 		name: 'unimsgTrigger',
-		icon: { light: 'file:../Unimsg/unimsg.svg', dark: 'file:../Unimsg/unimsg.dark.svg' },
+		icon: {
+			light: 'file:../Unimsg/unimsg.svg',
+			dark: 'file:../Unimsg/unimsg.dark.svg',
+		},
 		group: ['trigger'],
 		version: 1,
 		subtitle: '={{ $parameter["events"].join(", ") }}',
@@ -95,30 +102,29 @@ export class UnimsgTrigger implements INodeType {
 		],
 		properties: [
 			{
-				displayName: 'Events',
+				displayName: 'Trigger On',
 				name: 'events',
 				type: 'multiOptions',
 				required: true,
 				default: ['message.created'],
 				options: EVENT_OPTIONS,
-				description:
-					'The events that start the workflow. The API key needs the webhooks:manage scope to register them.',
+				description: 'What starts the workflow. The API key needs the webhooks:manage scope.',
 			},
 			{
-				displayName: 'Options',
+				displayName: 'Filters',
 				name: 'options',
 				type: 'collection',
-				placeholder: 'Add Option',
+				placeholder: 'Add Filter',
 				default: {},
 				options: [
 					{
-						displayName: 'Only Channel Account Names or IDs',
+						displayName: 'Channel Account Names or IDs',
 						name: 'channelAccountIds',
 						type: 'multiOptions',
 						typeOptions: { loadOptionsMethod: 'getChannelAccounts' },
 						default: [],
 						description:
-							'Ignore events from other channel accounts. Events without a channel account, such as contact events, always pass. Choose from the list, or specify IDs using an <a href="https://docs.n8n.io/code/expressions/">expression</a>.',
+							'Only run for these channel accounts. Contact events have no channel account and always run. Choose from the list, or specify IDs using an <a href="https://docs.n8n.io/code/expressions/">expression</a>.',
 					},
 				],
 			},
@@ -130,7 +136,7 @@ export class UnimsgTrigger implements INodeType {
 			async getChannelAccounts(this: ILoadOptionsFunctions): Promise<INodePropertyOptions[]> {
 				const accounts = await unimsgApiRequestAllItems.call(this, '/channel-accounts');
 				return accounts.map((account) => ({
-					name: `${account.name as string} (${account.channel_type as string})`,
+					name: `${account.name as string} (${channelName(account.channel_type)})`,
 					value: account.id as string,
 				}));
 			},
@@ -250,11 +256,8 @@ export class UnimsgTrigger implements INodeType {
 
 		return {
 			workflowData: [
-				this.helpers.returnJsonArray({
-					event,
-					svix_id: headers['svix-id'] as string,
-					data: body,
-				}),
+				// Flat: {{ $json.content }} works straight away, no .data to dig through.
+				this.helpers.returnJsonArray({ event, ...body }),
 			],
 		};
 	}
