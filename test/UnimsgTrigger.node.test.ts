@@ -110,6 +110,54 @@ describe('Unimsg Trigger lifecycle', () => {
 		expect(ctx.staticData.endpoints).toBeUndefined();
 	});
 
+	const rejected = (status: number, code: string, message: string) => () => {
+		throw Object.assign(new Error(`Request failed with status code ${status}`), {
+			response: { status, data: { error: { code, message, request_id: 'req-9' } }, headers: {} },
+		});
+	};
+
+	it('explains a 403 on activation: the key needs webhooks:manage', async () => {
+		const ctx = fakeContext({
+			params: { events: ['message.created'] },
+			handler: rejected(403, 'insufficient_scope', 'API key lacks the required scope.'),
+		});
+		const error = (await hooks.create.call(ctx as never).catch((e: unknown) => e)) as Error;
+		expect(error.message).toContain('webhooks:manage');
+	});
+
+	it('explains a refused webhook address (400/422): public https only, and what to set', async () => {
+		const ctx = fakeContext({
+			params: { events: ['message.created'] },
+			handler: rejected(400, 'validation_failed', 'Invalid input.'),
+		});
+		const error = (await hooks.create.call(ctx as never).catch((e: unknown) => e)) as Error & {
+			description?: string;
+		};
+		expect(error.message).toBe('Unimsg did not accept the webhook address of this workflow');
+		expect(error.description).toContain('https://');
+		expect(error.description).toContain('WEBHOOK_URL');
+		expect(error.description).toContain('https://n8n.test/webhook/abc');
+		expect(error.description).toContain('Request ID: req-9');
+	});
+
+	it('does not blame the address for a 422 with another code', async () => {
+		const ctx = fakeContext({
+			params: { events: ['message.created'] },
+			handler: rejected(422, 'media_not_allowed', 'nope'),
+		});
+		const error = (await hooks.create.call(ctx as never).catch((e: unknown) => e)) as Error;
+		expect(error.message).not.toContain('webhook address');
+	});
+
+	it('does not blame the address for other failures on activation', async () => {
+		const ctx = fakeContext({
+			params: { events: ['message.created'] },
+			handler: rejected(500, 'internal_error', 'Internal error.'),
+		});
+		const error = (await hooks.create.call(ctx as never).catch((e: unknown) => e)) as Error;
+		expect(error.message).toBe('Unimsg had a problem (HTTP 500)');
+	});
+
 	it('delete removes the endpoints and forgets them; a 404 counts as already gone', async () => {
 		const api = apiMock();
 		const ctx = fakeContext({ params: { events: ['message.created'] }, handler: api.handler });

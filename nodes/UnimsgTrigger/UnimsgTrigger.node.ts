@@ -72,6 +72,17 @@ export function endpointUrl(webhookUrl: string, event: string): string {
 	return `${webhookUrl}?event=${encodeURIComponent(event)}`;
 }
 
+/**
+ * Unimsg refuses non-public or non-https webhook addresses with a 400/422 on registration
+ * (code `validation_failed`, with no details). Other refusals are not about the address.
+ */
+function isRejectedAddress(error: unknown): boolean {
+	if (!(error instanceof NodeApiError)) return false;
+	const status = Number(error.httpCode);
+	const code = error.context?.unimsgCode;
+	return (status === 400 || status === 422) && (code === undefined || code === 'validation_failed');
+}
+
 function isNotFound(error: unknown): boolean {
 	return error instanceof NodeApiError && Number(error.httpCode) === 404;
 }
@@ -196,6 +207,14 @@ export class UnimsgTrigger implements INodeType {
 				} catch (error) {
 					// Best-effort rollback; the original failure is the one worth reporting.
 					await removeEndpoints.call(this, { endpoints: created }).catch(() => undefined);
+					if (isRejectedAddress(error)) {
+						const api = error as NodeApiError;
+						api.message = 'Unimsg did not accept the webhook address of this workflow';
+						const ref = api.context?.unimsgRequestId
+							? ` Request ID: ${String(api.context.unimsgRequestId)} (give it to support).`
+							: '';
+						api.description = `Unimsg only registers public https:// addresses (not localhost or private networks). This workflow's webhook URL is ${webhookUrl}. For a local n8n, reach it through a tunnel or a domain and set the WEBHOOK_URL environment variable to that address, then activate the workflow again.${ref}`;
+					}
 					throw new NodeApiError(this.getNode(), error as JsonObject);
 				}
 

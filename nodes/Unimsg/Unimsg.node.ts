@@ -150,18 +150,17 @@ export class Unimsg implements INodeType {
 				);
 			} catch (error) {
 				if (this.continueOnFail()) {
-					returnData.push({
-						json: { error: (error as Error).message },
-						pairedItem: { item: i },
-					});
+					returnData.push({ json: describeFailure(error), pairedItem: { item: i } });
 					continue;
 				}
-				if (error instanceof NodeOperationError) {
+				if (error instanceof NodeApiError) {
+					// Already worded for the user (and returned as is by this constructor); only say which item.
+					error.context ??= {};
 					error.context.itemIndex ??= i;
-					throw new NodeOperationError(this.getNode(), error, { itemIndex: i });
+					throw new NodeApiError(this.getNode(), error as unknown as JsonObject, { itemIndex: i });
 				}
-				// An error that is already a NodeApiError is returned as is by this constructor.
-				throw new NodeApiError(this.getNode(), error as JsonObject, { itemIndex: i });
+				// Our own form errors, and anything unexpected, as this node's error with its message.
+				throw new NodeOperationError(this.getNode(), error as Error, { itemIndex: i });
 			}
 		}
 
@@ -170,6 +169,17 @@ export class Unimsg implements INodeType {
 }
 
 type Result = IDataObject | IDataObject[];
+
+/** What "Continue On Fail" puts on the item, so a later step can branch on it. */
+function describeFailure(error: unknown): IDataObject {
+	const e = error as NodeApiError & { context?: IDataObject };
+	const out: IDataObject = { error: e.message };
+	if (e.description) out.description = e.description;
+	if (e.httpCode) out.status = Number(e.httpCode);
+	if (e.context?.unimsgCode) out.code = e.context.unimsgCode;
+	if (e.context?.unimsgRequestId) out.request_id = e.context.unimsgRequestId;
+	return out;
+}
 
 function unknownOperation(ctx: IExecuteFunctions, operation: string, i: number): never {
 	throw new NodeOperationError(ctx.getNode(), `Unknown operation: ${operation}`, { itemIndex: i });

@@ -66,7 +66,7 @@ export function parseMetadata(raw: unknown, fail: Fail): IDataObject {
 		try {
 			value = JSON.parse(raw);
 		} catch {
-			return fail('Metadata is not valid JSON');
+			return fail('Content (JSON) is not valid JSON');
 		}
 	}
 	if (
@@ -75,7 +75,7 @@ export function parseMetadata(raw: unknown, fail: Fail): IDataObject {
 		Array.isArray(value) ||
 		Object.keys(value).length === 0
 	) {
-		return fail('Metadata must be a non-empty JSON object');
+		return fail('Content (JSON) must be a JSON object with something in it');
 	}
 	return value as IDataObject;
 }
@@ -93,7 +93,7 @@ export function buildMessagePayload(kind: string, p: IDataObject, fail: Fail): M
 	if (MEDIA_TYPES.includes(kind)) {
 		const payload: MessagePayload = {
 			message_type: kind,
-			media_url: requireText(p.mediaUrl, 'Media URL', fail),
+			media_url: requireText(p.mediaUrl, 'File URL', fail),
 		};
 		const caption = text(p.caption);
 		if (caption !== '' && CAPTION_TYPES.includes(kind)) payload.caption = caption;
@@ -159,7 +159,7 @@ export function buildMessagePayload(kind: string, p: IDataObject, fail: Fail): M
 		}
 		case 'other': {
 			const type = text(p.otherType);
-			if (!JSON_ONLY_TYPES.includes(type)) fail('Choose the message type to send');
+			if (!JSON_ONLY_TYPES.includes(type)) fail('Choose the Type to send under Other (JSON)');
 			return { message_type: type, metadata: parseMetadata(p.metadata, fail) };
 		}
 		default:

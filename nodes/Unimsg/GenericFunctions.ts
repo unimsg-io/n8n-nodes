@@ -9,6 +9,8 @@ import type {
 } from 'n8n-workflow';
 import { NodeApiError, NodeOperationError } from 'n8n-workflow';
 
+import { explainFailure } from './Errors';
+
 export type UnimsgContext =
 	| IExecuteFunctions
 	| ILoadOptionsFunctions
@@ -25,8 +27,9 @@ export function trimBaseUrl(baseUrl: string): string {
 /**
  * Calls the Unimsg public API with the `unimsgApi` credential.
  *
- * Errors are wrapped in a NodeApiError. The API's own `error.message` and
- * `error.code` are surfaced, never the request headers (which carry the key).
+ * Errors are wrapped in a NodeApiError whose message says what went wrong and whose
+ * description says what to do (see Errors.ts). The request headers, which carry the key,
+ * are never part of it.
  */
 export async function unimsgApiRequest(
 	this: UnimsgContext,
@@ -37,6 +40,12 @@ export async function unimsgApiRequest(
 	headers: IDataObject = {},
 ): Promise<IDataObject> {
 	const credentials = await this.getCredentials('unimsgApi');
+	if (typeof credentials.baseUrl !== 'string' || credentials.baseUrl.trim() === '') {
+		throw new NodeOperationError(this.getNode(), 'The Unimsg API credential has no Base URL', {
+			description:
+				'Open the credential and set it, for example https://app.unimsg.io/api/public/v1',
+		});
+	}
 
 	const options: IHttpRequestOptions = {
 		method,
@@ -56,27 +65,24 @@ export async function unimsgApiRequest(
 			options,
 		)) as IDataObject;
 	} catch (error) {
-		throw new NodeApiError(this.getNode(), error as never, describeApiError(error));
+		const friendly = explainFailure(error, {
+			method,
+			endpoint,
+			baseUrl: trimBaseUrl(credentials.baseUrl as string),
+		});
+		const wrapped = new NodeApiError(this.getNode(), error as never, {
+			message: friendly.message,
+			httpCode: friendly.httpCode,
+		});
+		// Set after construction: n8n would otherwise swap in the API's message as the description,
+		// and its own wording for network error codes as the message.
+		wrapped.message = friendly.message;
+		wrapped.description = friendly.description;
+		// Kept for the node's "continue on fail" output and for callers that branch on it.
+		if (friendly.code) wrapped.context.unimsgCode = friendly.code;
+		if (friendly.requestId) wrapped.context.unimsgRequestId = friendly.requestId;
+		throw wrapped;
 	}
-}
-
-interface ApiErrorShape {
-	error?: { code?: string; message?: string };
-}
-
-/** Pull the API's `{error:{code,message}}` envelope out of a failed request, when present. */
-function describeApiError(error: unknown): { message?: string; description?: string } {
-	const cause = error as {
-		cause?: { response?: { body?: ApiErrorShape } };
-		response?: { body?: ApiErrorShape };
-	};
-	const body = cause.response?.body ?? cause.cause?.response?.body;
-	const apiError = body?.error;
-	if (!apiError?.message) return {};
-	return {
-		message: apiError.message,
-		description: apiError.code ? `Error code: ${apiError.code}` : undefined,
-	};
 }
 
 interface ListResponse {

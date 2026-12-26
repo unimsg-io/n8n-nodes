@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.1
+
+Clearer errors everywhere.
+
+- A failed request now says what went wrong and what to do, instead of n8n's generic "Forbidden - perhaps check your credentials?". The 0.2.0 node did not read the API's error body when it ran inside n8n.
+- A missing scope names the scope the failing call needs (for example `contacts:read`); a channel allowlist, a wrong or revoked key, a missing item, a full daily limit, a disconnected channel, an unreachable recipient, plan limits and rate limits each have their own message and fix.
+- Validation errors list the fields by the names on the form (`File URL: …`).
+- A wrong Base URL, no network, a timeout or a TLS problem is reported as "Could not reach Unimsg at …" with the likely cause; a 5xx suggests Retry On Fail.
+- The API's request ID is included for support.
+- Unimsg Trigger: a refused webhook address (not public https, such as a local n8n) explains what to set (`WEBHOOK_URL`).
+- Continue On Fail items carry `error`, `description`, `status`, `code` and `request_id`.
+- Form messages use the labels of the form ("File URL is required").
+
 ## 0.2.0
 
 Simpler to use. **Existing 0.1.x workflows need a look**: several parameters were renamed or reshaped.

@@ -63,6 +63,23 @@ Every **Contact** field takes a contact ID, an email address or a phone number. 
 - **Add Tags** and **Remove Tags** read the contact, merge, and write the whole tag list back, because the API replaces tags. Two workflows tagging the same contact at the same moment can overwrite each other.
 - **Get Many** pages by `offset`, because `GET /contacts` does not return a cursor.
 
+### When something fails
+
+Errors say what went wrong and what to do about it. The API's request ID is included when there is one; give it to support.
+
+| You see                                                        | Meaning and fix                                                                                                            |
+| -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| This API key is not allowed to do that: it needs the `…` scope | The key lacks that scope. Edit the key in Unimsg (Workspace Settings → API Keys), or select another key in the credential. |
+| The key may not use that channel account                       | The key has a channel allowlist that does not include the account.                                                         |
+| Unimsg did not accept the API key                              | The key is wrong, revoked or from another workspace; or the Base URL is not your Unimsg API.                               |
+| That contact (message, …) was not found                        | No such item in this workspace, or the key cannot see it. For a contact typed as an email or phone, check the spelling.    |
+| Request validation failed, with `Text: …` lines                | The form has a value the API refuses; the lines name the fields as they appear on the form.                                |
+| The daily limit for new contacts … is reached                  | Use Options → If the Send Limit Is Reached → Wait and Send Later.                                                          |
+| Could not reach Unimsg at …                                    | The Base URL, your network or TLS is at fault; the message says which.                                                     |
+| Unimsg had a problem (HTTP 5xx)                                | Not caused by the workflow. Turn on **Retry On Fail** for the node.                                                        |
+
+With **Continue On Fail**, a failed item carries `error`, `description`, `status`, `code` and `request_id`, so a later step can branch on them.
+
 ## Unimsg Trigger
 
 The trigger registers its own webhook endpoints through the public API when the workflow is activated (needs `webhooks:manage`) and removes them when it is deactivated.
@@ -89,7 +106,8 @@ Things worth knowing:
 - A paused or disabled endpoint **drops** events instead of queueing them.
 - Svix retries a delivery that was not answered with a 2xx, so a workflow that is not idempotent should guard against a second run for the same message `id`.
 - `contact.*` events have been seen with zero timestamps (`0001-01-01T00:00:00Z`). Do not rely on `created_at`/`updated_at` of those events without checking.
-- Svix refuses plain `http://` and private addresses, so your n8n webhook URL must be a public `https://` URL.
+- Svix refuses plain `http://` and private addresses, so your n8n webhook URL must be a public `https://` URL. For a local n8n, use a tunnel or a domain and set `WEBHOOK_URL`; otherwise activation fails with “Unimsg did not accept the webhook address of this workflow”.
+- The API key needs `webhooks:manage`; without it activation says so.
 - **Filters → Channel Accounts** ignores events from other channel accounts. Events without a channel account always pass.
 
 ## Compatibility

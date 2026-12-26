@@ -26,7 +26,7 @@ export class UnimsgApi implements ICredentialType {
 			default: '',
 			required: true,
 			description:
-				'Workspace API key (umk_live_… or umk_test_…). Create it in Workspace Settings → API Keys and grant only the scopes your workflows need.',
+				'Workspace API key (umk_live_… or umk_test_…). Create it in Workspace Settings → API Keys and grant only the scopes your workflows need. The connection test lists channel accounts, so it needs channel_accounts:read.',
 		},
 		{
 			displayName: 'Base URL',

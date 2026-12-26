@@ -394,27 +394,102 @@ describe('Unimsg: contact channels, conversations, members, channel accounts', (
 
 describe('Unimsg: errors', () => {
 	const params = { resource: 'contact', operation: 'get', contactId: C1 };
-	const failing = () => {
-		throw Object.assign(new Error('Request failed'), {
-			response: { body: { error: { code: 'not_found', message: 'contact not found' } } },
-			httpCode: '404',
-		});
+	const apiFailure =
+		(status: number, code: string, message: string, extra: object = {}) =>
+		() => {
+			throw Object.assign(new Error(`Request failed with status code ${status}`), {
+				response: {
+					status,
+					data: { error: { code, message, request_id: 'req-1', ...extra } },
+					headers: {},
+				},
+			});
+		};
+	const fail = async (handler: () => unknown, p: Record<string, unknown> = params) => {
+		const ctx = fakeContext({ params: p, handler });
+		return (await new Unimsg().execute.call(ctx as never).catch((e: unknown) => e)) as Error & {
+			description?: string;
+			httpCode?: string;
+		};
 	};
 
-	it('surfaces the API error message and code, never the key', async () => {
-		const ctx = fakeContext({ params, handler: failing });
-		const error = await new Unimsg().execute.call(ctx as never).catch((e: Error) => e);
-		expect(error).toBeInstanceOf(Error);
-		const text = JSON.stringify({ message: (error as Error).message, ...(error as object) });
-		expect(text).toContain('contact not found');
-		expect(text).not.toContain('umk_test_secret');
+	it('says what the key lacks, from the endpoint that failed', async () => {
+		const error = await fail(
+			apiFailure(403, 'insufficient_scope', 'API key lacks the required scope.'),
+		);
+		expect(error.message).toBe(
+			'This API key is not allowed to do that: it needs the contacts:read scope',
+		);
+		expect(error.description).toContain('API Keys');
+		expect(error.description).toContain('Request ID: req-1');
+		expect(error.httpCode).toBe('403');
 	});
 
-	it('continues on fail with the error message on that item', async () => {
-		const ctx = fakeContext({ params, handler: failing, continueOnFail: true });
+	it('names the write scope when the failing call is a write', async () => {
+		const error = await fail(apiFailure(403, 'insufficient_scope', 'x'), {
+			resource: 'contact',
+			operation: 'delete',
+			contactId: C1,
+		});
+		expect(error.message).toContain('contacts:write');
+	});
+
+	it('explains a missing contact in the words of the thing it was looking for', async () => {
+		const error = await fail(apiFailure(404, 'not_found', 'Resource not found.'));
+		expect(error.message).toBe('That contact was not found');
+	});
+
+	it('names the Base URL when nothing answers, in our words rather than n8n’s', async () => {
+		const error = await fail(() => {
+			throw Object.assign(new Error('getaddrinfo ENOTFOUND unimsg.test'), { code: 'ENOTFOUND' });
+		});
+		expect(error.message).toBe('Could not reach Unimsg at https://unimsg.test/api/public/v1');
+		expect(error.description).toContain('Base URL');
+	});
+
+	it('never leaks the key', async () => {
+		const error = await fail(apiFailure(500, 'internal_error', 'Internal error.'));
+		expect(JSON.stringify({ m: error.message, ...error })).not.toContain('umk_test_secret');
+	});
+
+	it('continues on fail with the message, the advice, the status and the code', async () => {
+		const ctx = fakeContext({
+			params,
+			handler: apiFailure(403, 'insufficient_scope', 'API key lacks the required scope.'),
+			continueOnFail: true,
+		});
 		const result = await new Unimsg().execute.call(ctx as never);
 		expect(result[0]).toHaveLength(1);
-		expect(result[0][0].json.error).toContain('contact not found');
+		expect(result[0][0].json).toMatchObject({
+			error: expect.stringContaining('contacts:read'),
+			description: expect.stringContaining('Request ID: req-1'),
+			status: 403,
+			code: 'insufficient_scope',
+			request_id: 'req-1',
+		});
 		expect(result[0][0].pairedItem).toEqual({ item: 0 });
+	});
+
+	it('says which item failed', async () => {
+		const ctx = fakeContext({ params, handler: apiFailure(500, 'internal_error', 'x') });
+		const error = (await new Unimsg().execute.call(ctx as never).catch((e: unknown) => e)) as {
+			context: { itemIndex?: number };
+		};
+		expect(error.context.itemIndex).toBe(0);
+	});
+
+	it('reports an unexpected error as this node’s own error, with its message', async () => {
+		const ctx = fakeContext({
+			params: { ...params, operation: 'nope' },
+		});
+		await expect(new Unimsg().execute.call(ctx as never)).rejects.toThrow(
+			/Unknown operation: nope/,
+		);
+	});
+
+	it('tells the user when the credential has no Base URL', async () => {
+		const ctx = fakeContext({ params });
+		ctx.getCredentials.mockResolvedValue({ apiKey: 'k', baseUrl: '' });
+		await expect(new Unimsg().execute.call(ctx as never)).rejects.toThrow(/no Base URL/);
 	});
 });
